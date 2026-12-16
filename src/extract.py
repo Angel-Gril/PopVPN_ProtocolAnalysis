@@ -17,6 +17,7 @@ import json
 import os
 import secrets
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -106,20 +107,55 @@ def entry_from_xray(name: str, xray: dict) -> dict | None:
             "singbox": EN.singbox_outbound(name, xray)}
 
 
-def pick_locations(locations: list[dict], wanted: list[str], limit: int | None):
+def location_allowed(loc: dict, is_premium: bool, allowed_tiers: set[str]) -> bool:
+    """按账号权益过滤地区：不可选 / 锁定 / 无高级权益时的 PREMIUM 地区。"""
+    if loc.get("is_selectable") is False:
+        return False
+    if loc.get("lock_reason"):
+        return False
+    if loc.get("requires_premium") and not loc.get("temporary_unlocked"):
+        if not is_premium and "PREMIUM_GLOBAL" not in allowed_tiers:
+            return False
+    return True
+
+
+def pick_locations(locations: list[dict], wanted: list[str], limit: int | None,
+                   is_premium: bool = True, allowed_tiers: set[str] | None = None):
+    allowed = allowed_tiers or set()
     by_id = {l.get("location_id"): l for l in locations}
     out = []
     for wid in wanted:
         loc = by_id.get(wid)
-        if loc:
-            out.append(loc)
-        else:
+        if not loc:
             print(f"   跳过未知地区 {wid}")
+            continue
+        if not location_allowed(loc, is_premium, allowed):
+            print(f"   跳过无权限/不可选地区 {wid} (requires_premium={loc.get('requires_premium')})")
+            continue
+        out.append(loc)
     return out[:limit] if limit else out
 
 
+def resolve_with_backoff(client: PopClient, location_id: str, proto: str,
+                         waits=(0, 5, 15, 30)) -> dict | None:
+    """v2/connect/resolve，429 时按 waits 退避；其他错误上抛。"""
+    for i, wait in enumerate(waits):
+        if wait:
+            time.sleep(wait)
+        try:
+            return client.resolve_location(location_id, proto)
+        except PopProtocolError as e:
+            if e.status == 429 and i < len(waits) - 1:
+                print(f"   [429] {location_id} {proto}，退避 {waits[i + 1]}s")
+                continue
+            if e.status == 429:
+                return None
+            raise
+    return None
+
+
 # ---------------------------------------------------------------- 两种模式
-def collect_v2(client: PopClient, args) -> list[dict]:
+def collect_v2(client: PopClient, args, ent: dict) -> list[dict]:
     env = client.envelope_v2()
     locations = env["payload"].get("locations") or []
     print(f"   v2 locations: {len(locations)}  (snapshot={env['snapshot'][:12]}…)")
@@ -127,22 +163,26 @@ def collect_v2(client: PopClient, args) -> list[dict]:
               ensure_ascii=False)
     wanted = ([s.strip() for s in args.locations.split(",") if s.strip()]
               if args.locations else DEFAULT_LOCATIONS)
-    picked = pick_locations(locations, wanted, args.limit)
+    is_premium = bool(ent.get("is_premium"))
+    allowed = set(ent.get("allowed_location_tiers") or [])
+    print(f"   entitlements: is_premium={is_premium} allowed_tiers={sorted(allowed) or '-'}")
+    picked = pick_locations(locations, wanted, args.limit, is_premium, allowed)
     print(f"   选取 {len(picked)} 个地区")
 
     entries, seen = [], set()
     for loc in picked:
         avail = loc.get("available_protocols") or []
         label = loc["location_id"].replace(":", "-")
+        tier = loc.get("tier") or ("PREMIUM_GLOBAL" if loc.get("requires_premium") else "FREE_CORE")
         for proto in PROTOCOL_PREFERENCE:
             if avail and proto not in avail:
                 continue
             try:
-                d = client.resolve_location(loc["location_id"], proto)
+                d = resolve_with_backoff(client, loc["location_id"], proto)
             except PopProtocolError as e:
                 print(f"   [warn] {loc['location_id']} {proto}: {e}")
                 continue
-            if not d.get("primary_config"):
+            if not d or not d.get("primary_config"):
                 continue
             xray = parse_xray(d["primary_config"])
             e = entry_from_xray(f"PopVPN-{label}-{d.get('transport_key', proto)}", xray) if xray else None
@@ -157,19 +197,26 @@ def collect_v2(client: PopClient, args) -> list[dict]:
                         f"PopVPN-{label}-{f.get('transport_key', 'fb')}-fb", fx)
                     if fe and fe["name"] not in seen:
                         seen.add(fe["name"]); entries.append(fe)
+            print(f"   {loc['location_id']} [{tier}] -> {len(entries)} 个节点")
             break
-        print(f"   {loc['location_id']}: 累计 {len(entries)} 个节点")
+        else:
+            print(f"   {loc['location_id']} [{tier}]: 无可用协议/配置")
     return entries
 
 
-def collect_v1(client: PopClient, args) -> list[dict]:
+def collect_v1(client: PopClient, args, ent: dict | None = None) -> list[dict]:
     env = client.envelope_v1()
     nodes = env["payload"].get("nodes") or []
     print(f"   v1 节点: {len(nodes)}")
     json.dump(env, open(os.path.join(args.out, "envelope_v1.json"), "w", encoding="utf-8"),
               ensure_ascii=False)
-    want = [n for n in nodes if args.protocol in (n.get("supported_protocols") or [])]
-    print(f"   支持 {args.protocol} 的节点 {len(want)}")
+    ent = ent or {}
+    is_premium = bool(ent.get("is_premium"))
+    allowed = set(ent.get("allowed_location_tiers") or [])
+    premium_ok = is_premium or "PREMIUM_GLOBAL" in allowed
+    want = [n for n in nodes if args.protocol in (n.get("supported_protocols") or [])
+            and (premium_ok or not n.get("requires_premium"))]
+    print(f"   支持 {args.protocol} 的节点 {len(want)}（premium_ok={premium_ok}）")
     entries = []
     for n in want[:args.limit]:
         try:
@@ -183,6 +230,42 @@ def collect_v1(client: PopClient, args) -> list[dict]:
     return entries
 
 
+def default_state_path(out_dir: str) -> str:
+    """状态文件默认放用户主目录（跨 --out 复用同一 device_id，避免占满设备名额）。"""
+    if os.environ.get("POPVPN_STATE"):
+        return os.environ["POPVPN_STATE"]
+    legacy = os.path.join(out_dir, "state.json")
+    if os.path.exists(legacy):
+        return legacy
+    return os.path.join(os.path.expanduser("~"), ".popvpn", "state.json")
+
+
+def do_login(cli: PopClient, a) -> None:
+    """登录；设备满 5 台时打印 sessions 并可 --evict / --auto-evict 踢一台。"""
+    try:
+        print("① 登录 ...")
+        cli.login(a.account, a.password)
+        return
+    except PopProtocolError as e:
+        if not (e.status == 409 and (e.payload or {}).get("error") == "device_limit_reached"):
+            raise
+        dd = (e.payload or {}).get("data") or {}
+        sessions = dd.get("sessions") or []
+        print(f"   设备名额已满: {dd.get('active_devices_count')}/{dd.get('device_limit')}")
+        for s in sessions:
+            print(f"   session id={s.get('id')}  {s.get('device_name')}  platform={s.get('platform')}")
+        target = a.evict
+        if target is None and a.auto_evict:
+            cand = [s for s in sessions if s.get("platform") == "windows"]
+            if cand:
+                target = min(cand, key=lambda s: s["id"])["id"]
+        if target is None:
+            print("   请用 --evict <session_id> 指定要踢掉的会话，或加 --auto-evict")
+            raise SystemExit(2)
+        print(f"   踢掉 session {target} 并登录 ...")
+        cli.evict_and_login(dd.get("kickout_token"), int(target))
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="PopVPN 配置提取")
     ap.add_argument("--account", required=True)
@@ -190,17 +273,23 @@ def main() -> int:
     ap.add_argument("--device-id", default=None)
     ap.add_argument("--popcore", default=None, help="兼容旧参数，忽略")
     ap.add_argument("--state", default=None,
-                    help="device_id/nonce/token 持久化文件（默认 <out>/state.json）")
+                    help="device_id/nonce/token 持久化文件（默认 ~/.popvpn/state.json；"
+                         "若 <out>/state.json 已存在则沿用）")
     ap.add_argument("--locations", default=None, help="逗号分隔地区 ID，如 JP,HK,SG")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--protocol", default="vless_reality", help="v1 模式过滤")
     ap.add_argument("--no-fallbacks", action="store_true")
     ap.add_argument("--v1", action="store_true", help="走 v1 信封 + 逐节点 config")
+    ap.add_argument("--evict", type=int, default=None,
+                    help="设备满时踢掉指定 session id（409 响应 sessions 列表里的 id）")
+    ap.add_argument("--auto-evict", action="store_true",
+                    help="设备满时自动踢掉最早的一个 Windows 会话")
     ap.add_argument("--out", default="out")
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
 
-    state_path = a.state or os.path.join(a.out, "state.json")
+    state_path = a.state or default_state_path(a.out)
+    os.makedirs(os.path.dirname(os.path.abspath(state_path)), exist_ok=True)
     state = {}
     if os.path.exists(state_path):
         try:
@@ -223,12 +312,20 @@ def main() -> int:
                 cli.token = None
                 cli.refresh_token = None
                 print("① token 失效，重新登录")
-                cli.login(a.account, a.password)
+                do_login(cli, a)
         else:
-            print("① 登录 ...")
-            cli.login(a.account, a.password)
+            do_login(cli, a)
 
-        entries = collect_v1(cli, a) if a.v1 else collect_v2(cli, a)
+        ent = {}
+        try:
+            ent = (cli.entitlements() or {}).get("data") or {}
+            print(f"   权益: is_premium={ent.get('is_premium')} plan={ent.get('plan')} "
+                  f"tiers={ent.get('allowed_location_tiers')}")
+        except PopProtocolError as e:
+            print(f"   [warn] entitlements 获取失败: {e}")
+
+        print(f"   state: {state_path}  device_id: {device_id}")
+        entries = collect_v1(cli, a, ent) if a.v1 else collect_v2(cli, a, ent)
         proxies = [e["proxy"] for e in entries if e.get("proxy")]
         links = [e["link"] for e in entries if e.get("link")]
         singbox = [e["singbox"] for e in entries if e.get("singbox")]

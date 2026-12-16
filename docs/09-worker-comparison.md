@@ -49,7 +49,7 @@ GET /sub/<SUB_TOKEN>?format=clash|v2ray|singbox → 只读 KV 缓存（零 PopVP
 - `src/extract_nodes.py`：支持 vless/vmess/shadowsocks/trojan + ws/grpc/xhttp + reality 的
   Clash 节点 / 分享链接 / sing-box outbound 转换；
 - `src/extract.py`：默认走 v2 路线；新增 `clash.yaml`、`v2ray.txt`、`singbox.json` 输出；
-  **device_id / nonce / token 持久化**（`out/state.json`）；
+  **device_id / nonce / token 持久化**（默认 `~/.popvpn/state.json`，含 409 设备满时的 evict 流程）；
 - `tests/test_protocol.py`：新增派生密钥向量、vmess/ss/sing-box 转换测试。
 
 ## 4. 对 Worker 脚本的评审（可优化点）

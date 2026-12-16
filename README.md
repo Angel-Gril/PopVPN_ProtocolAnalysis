@@ -61,7 +61,7 @@ out/singbox.json    # sing-box outbounds
 out/links.txt       # 分享链接（每行一条）
 out/proxies.json    # Clash 节点数组
 out/envelope_v2.json
-out/state.json      # device_id / nonce / token / refresh_token（含凭据，勿外传）
+~/.popvpn/state.json  # device_id / nonce / token / refresh_token（含凭据，勿外传）
 ```
 
 常用参数：`--locations JP,HK,SG`、`--limit N`、`--no-fallbacks`、`--v1`（旧路线）。
@@ -140,8 +140,12 @@ samples/     config.sample                       占位样例
 用默认的 v2 路线：`v2/connect/resolve` 按地区一次拿 primary + fallback，只请求需要的地区。
 
 **device_id 为什么不能每次随机？**
-每个 device_id 占用账号的一台设备名额（上限 5）。脚本把 device_id 存到 `out/state.json`
-并默认复用；换目录时用 `--state` 指向同一个状态文件。
+每个 device_id 占用账号的一台设备名额（上限 5）。脚本把 device_id 存到 `~/.popvpn/state.json`
+并默认复用（`--state` 可改）。
+
+**登录返回 409 `device_limit_reached` 怎么办？**
+账号 5 台设备满了。脚本会打印 409 响应里的 `sessions` 列表：用 `--evict <id>` 指定要踢掉的会话
+（`v1/auth/evict-and-login`），或 `--auto-evict` 自动踢掉最早的一个 Windows 会话。
 
 ## 相关项目
 

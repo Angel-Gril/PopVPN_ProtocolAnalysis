@@ -28,8 +28,10 @@ python src/extract.py --account <account@example.com> --password <password> --ou
 | `--limit` | 最多取多少个地区 |
 | `--no-fallbacks` | 不要 fallback 配置 |
 | `--device-id` | 指定设备 id；缺省用状态文件里的，再缺省随机 `win-<32hex>` |
-| `--state` | 状态文件（默认 `out/state.json`）：device_id / nonce / token / refresh_token |
+| `--state` | 状态文件（默认 `~/.popvpn/state.json`，若 `<out>/state.json` 已存在则沿用）：device_id / nonce / token / refresh_token |
 | `--v1` | 旧路线（v1 信封 + 逐节点 config）；`--protocol` 只在该模式生效 |
+| `--evict <id>` | 登录返回 409 时，踢掉 409 响应 `sessions` 里指定 id 的设备再登录 |
+| `--auto-evict` | 设备满时自动踢掉最早的一个 Windows 会话 |
 | `--out` | 输出目录 |
 
 ## 2. 产出
@@ -42,7 +44,7 @@ python src/extract.py --account <account@example.com> --password <password> --ou
 | `out/links.txt` | 分享链接（每行一条） |
 | `out/proxies.json` | Clash 节点数组 |
 | `out/envelope_v2.json` | v2 信封元数据 + 解码后的 locations |
-| `out/state.json` | device_id / nonce / token / refresh_token（**含凭据，勿外传**） |
+| `state.json`（默认 `~/.popvpn/state.json`） | device_id / nonce / token / refresh_token（**含凭据，勿外传**） |
 
 ## 3. 关键实现点（脚本已处理）
 
@@ -71,3 +73,26 @@ python src/extract.py --account <account@example.com> --password <password> --ou
 `https://account.popvpn.app/dashboard` 只是 Laravel 账户面板（套餐、设备、账单），
 **不提供订阅链接或配置下载**；登录后有 Cloudflare Turnstile，但没有可提取的订阅入口。
 提取只能走上述 API。
+
+
+## 6. 免费 / 高级节点与设备名额（实测）
+
+**两类节点都能拉**（账号 `PROMOTIONAL_PREMIUM`，`is_premium=true`）：
+
+| 测试 | 免费（`FREE_CORE`，`requires_premium=false`） | 高级（`PREMIUM_GLOBAL`，`requires_premium=true`） |
+|---|---|---|
+| 节点 | 2149 Russia - Moscow | 4002 Egypt - Cairo |
+| v1 `/v1/servers/{id}/config` | 200 → vless + shadowsocks | 200 → vless + vmess + shadowsocks |
+| v2 `/v2/connect/resolve` | 200 → primary + 2 fallback | 200 → primary + 3 fallback |
+
+**v2 locations 自带权益字段**：`tier`（`FREE_CORE` / `PREMIUM_GLOBAL`）、`requires_premium`、
+`temporary_unlocked`、`is_selectable`、`lock_reason`、`server_count`、`representative_node_id`。
+脚本现在按 `entitlements.is_premium` / `allowed_location_tiers` 过滤：
+非高级账号会跳过 `requires_premium` 地区（除非 `temporary_unlocked`），并跳过
+`is_selectable=false` 或 `lock_reason` 非空的地区。
+
+**设备名额**：`device_id` 每次换新都会占一个名额（上限 5）。之前测试反复用随机 id，
+把账号占到 5/5，随后登录返回 **409 `device_limit_reached`**（响应里带 `kickout_token` 和
+`sessions` 列表）。脚本已改为默认把状态存到 `~/.popvpn/state.json` 并复用；遇到 409 时
+打印会话列表，可 `--evict <id>` 或 `--auto-evict` 走 `v1/auth/evict-and-login`。
+`DELETE v1/auth/sessions/{id}` 也可单独踢掉某个会话（`Session revoked.`）。

@@ -40,8 +40,9 @@ Content-Type: application/json
 | `POST v1/auth/refresh` | 用 `refresh_token` 换新的 `token`（`RefreshTokenRequest/Response`） |
 | `POST v1/auth/otp/send` | 发送邮箱一次性验证码（`OtpSendRequest`） |
 | `POST v1/auth/otp/verify` | 验证码登录（`OtpLoginRequest`） |
-| `POST v1/auth/evict-and-login` | 踢掉一台设备并登录（`EvictAndLoginRequest`：`installation_id` 等） |
-| `GET v1/auth/sessions` | 列出已登录设备 |
+| `POST v1/auth/evict-and-login` | 踢掉一台设备并登录：`{kickout_token, evict_session_id, device_id, device_name, platform}` |
+| `GET v1/auth/sessions` | 列出已登录设备：`[{id, device_name, is_current}]` |
+| `DELETE v1/auth/sessions/{id}` | 踢掉指定会话（`{"success":true,"message":"Session revoked."}`） |
 | `POST v1/auth/logout` | 登出 |
 
 ## 3. 账户与套餐
@@ -87,3 +88,29 @@ Content-Type: application/json
   响应端需要 `X-Payload-Req-Id` 匹配（防重放）。
   本项目主要流程（登录、信封、配置）**不需要** `encrypt=true`。
 
+
+
+## 5. 设备名额（最多 5 台）与踢设备
+
+登录时如果该账号已有 5 台设备，`POST v1/auth/login` 返回 **409**：
+
+```json
+{"success":false,"error":"device_limit_reached",
+ "message":"Device limit reached for your plan. Choose an existing device to sign out.",
+ "data":{"device_limit":5,"active_devices_count":5,"kickout_token":"<base64>",
+         "sessions":[{"id":31776,"device_name":"Windows-PC","platform":"windows"}]}}
+```
+
+处理流程（实测）：
+
+1. 从 409 的 `data.sessions` 选一个要踢掉的 `id`；
+2. `POST v1/auth/evict-and-login`
+   `{"kickout_token":"…","evict_session_id":<id>,"device_id":"<自己的 id>","device_name":"Windows-PC","platform":"windows"}`
+   → 200 `{"success":true,"data":{"token":…,"refresh_token":…},"message":"Device replaced successfully."}`；
+3. 后续请求用返回的新 token。
+
+`kickout_token` 随 409 一起返回；`GET v1/auth/sessions`（带 Bearer）可随时查
+`[{id, device_name, is_current}]`。
+
+**注意**：`device_id` 要固定复用——每次新 id 都会占一个名额；脚本把状态默认存在
+`~/.popvpn/state.json`，设备满时用 `--evict <id>`（或 `--auto-evict`）。

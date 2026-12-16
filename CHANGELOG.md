@@ -2,6 +2,28 @@
 
 本项目记录对 PopVPN 客户端协议分析的完整过程。版本号对应**分析里程碑**，非软件版本。
 
+## 1.0.3 — 2026-12-17
+
+### 修复 / 新增
+
+- **设备名额（409）处理**：登录遇到 `device_limit_reached` 时打印 `sessions` 列表，
+  新增 `--evict <session_id>` / `--auto-evict`（走 `v1/auth/evict-and-login`）与
+  `PopClient.sessions()` / `evict_and_login()`。
+- **状态文件默认位置**：`~/.popvpn/state.json`（跨 `--out` 复用同一 device_id；
+  若 `<out>/state.json` 已存在则沿用），避免换目录就新建 device_id 占满 5 台设备。
+- **按账号权益过滤节点**：读取 `v1/entitlements/me`，按 `is_premium` / `allowed_location_tiers`
+  跳过 `requires_premium` 地区（`temporary_unlocked` 例外）、`is_selectable=false`、
+  `lock_reason` 非空的地区；v1 模式同样过滤。
+- **v2 resolve 的 429 退避**（5/15/30 s 重试）。
+- 文档：`docs/02` 补 409 / evict-and-login 流程；`docs/04` 补 v2 location 权益字段；
+  `docs/06` 补免费/高级节点实测表与设备名额说明；README FAQ 更新。
+
+### 实测
+
+- 免费节点 2149（RU）：v1 config 200，v2 resolve 200（primary + 2 fallback）
+- 高级节点 4002（EG）：v1 config 200，v2 resolve 200（primary + 3 fallback）
+- 账号 `PROMOTIONAL_PREMIUM`（`is_premium=true`），两类节点均可拉取
+
 ## 1.0.2 — 2026-12-17
 
 ### 新增

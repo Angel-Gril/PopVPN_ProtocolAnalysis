@@ -22,7 +22,10 @@ UA = "PopVPN/" + APP_VERSION
 
 
 class PopProtocolError(Exception):
-    pass
+    def __init__(self, message: str, status: int | None = None, payload: dict | None = None):
+        super().__init__(message)
+        self.status = status
+        self.payload = payload or {}
 
 
 def canonical_request(method: str, path: str, query: str, ts: str, nonce: str,
@@ -107,7 +110,12 @@ class PopClient:
                 return json.loads(raw)
         except urllib.error.HTTPError as e:
             raw = e.read()
-            detail = raw.decode("utf-8", "replace")[:300]
+            text = raw.decode("utf-8", "replace")
+            try:
+                payload = json.loads(text) if text else {}
+            except Exception:
+                payload = {}
+            detail = text[:400]
             msg = detail.lower()
             if e.code == 401 and "nonce" in msg and "device id" in msg:
                 # 本地 nonce 落后于服务端高水位：跳到当前毫秒再试一次
@@ -117,7 +125,7 @@ class PopClient:
                     and "unauthenticated" in msg):
                 if self._refresh():
                     return self.request(method, path, body, params, auth, False)
-            raise PopProtocolError(f"HTTP {e.code}: {detail}") from None
+            raise PopProtocolError(f"HTTP {e.code}: {detail}", e.code, payload) from None
 
     def _refresh(self) -> bool:
         d = self.request("POST", "v1/auth/refresh",
@@ -148,6 +156,29 @@ class PopClient:
 
     def account(self) -> dict:
         return self.request("GET", "v1/account")
+
+    def sessions(self) -> dict:
+        """GET v1/auth/sessions → [{id, device_name, is_current}]"""
+        return self.request("GET", "v1/auth/sessions")
+
+    def revoke_session(self, session_id: int) -> dict:
+        """DELETE v1/auth/sessions/{id} → 踢掉指定会话。"""
+        return self.request("DELETE", f"v1/auth/sessions/{int(session_id)}")
+
+    def evict_and_login(self, kickout_token: str, evict_session_id: int) -> dict:
+        """踢掉一台已有设备并登录（设备满 5 台时用）。"""
+        d = self.request("POST", "v1/auth/evict-and-login", {
+            "kickout_token": kickout_token,
+            "evict_session_id": evict_session_id,
+            "device_id": self.device_id,
+            "device_name": "Windows-PC",
+            "platform": "windows",
+        }, auth=False)
+        data = d.get("data") or {}
+        if data.get("token"):
+            self.token = data["token"]
+            self.refresh_token = data.get("refresh_token") or self.refresh_token
+        return d
 
     # ---------- 服务器目录 ----------
     def envelope_v1(self) -> dict:

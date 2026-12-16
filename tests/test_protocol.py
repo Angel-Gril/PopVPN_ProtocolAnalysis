@@ -144,6 +144,26 @@ def test_envelope_shape():
     print("envelope_shape: ok")
 
 
+def test_protocol_error_attrs():
+    e = P.PopProtocolError("x", 409, {"error": "device_limit_reached"})
+    assert e.status == 409 and e.payload["error"] == "device_limit_reached"
+    print("protocol_error_attrs: ok")
+
+
+def test_location_tier_filter():
+    import extract as E
+    premium = {"is_selectable": True, "lock_reason": None,
+               "requires_premium": True, "temporary_unlocked": False}
+    free = {"is_selectable": True, "lock_reason": None, "requires_premium": False}
+    assert E.location_allowed(free, False, set()) is True
+    assert E.location_allowed(premium, False, set()) is False
+    assert E.location_allowed(premium, True, {"PREMIUM_GLOBAL"}) is True
+    assert E.location_allowed({"is_selectable": False}, True, set()) is False
+    assert E.location_allowed({"lock_reason": "premium"}, True, set()) is False
+    assert E.location_allowed({**premium, "temporary_unlocked": True}, False, set()) is True
+    print("location_tier_filter: ok")
+
+
 if __name__ == "__main__":
     test_hmac_key_matches_native()
     test_canonical_request()
@@ -157,4 +177,6 @@ if __name__ == "__main__":
     test_vmess_fallback()
     test_no_vless()
     test_envelope_shape()
+    test_protocol_error_attrs()
+    test_location_tier_filter()
     print("全部通过")
