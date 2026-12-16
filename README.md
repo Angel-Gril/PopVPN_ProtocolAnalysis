@@ -1,9 +1,23 @@
-# PopVPN-ProtocolAnalysis
+<div align="center">
+  <img src="docs/images/logo.svg" width="96" alt="PopVPN-ProtocolAnalysis">
 
-<p>
-  <strong>PopVPN Windows 客户端协议分析与配置提取</strong><br>
-  Bearer Token + HMAC 请求签名 · Ed25519 服务器信封 · 逐节点 Xray 配置下发（VLESS-Reality / VMess-TLS / Shadowsocks）
-</p>
+  <h1>PopVPN-ProtocolAnalysis</h1>
+
+  <p>
+    <strong>PopVPN 客户端协议分析与配置提取</strong><br>
+    Bearer Token + HMAC 请求签名 · Ed25519 服务器信封 · 逐节点 Xray 配置下发（VLESS-Reality / VMess-TLS / Shadowsocks）
+  </p>
+
+  <p>
+    <a href="LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-blue?style=flat-square"></a>
+    <a href="NOTICE-LEGAL.md"><img alt="Usage" src="https://img.shields.io/badge/usage-authorized%20research-orange?style=flat-square"></a>
+    <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square">
+    <img alt="Client" src="https://img.shields.io/badge/client-1.1.5-0b7285?style=flat-square">
+    <a href="https://github.com/Angel-Gril/PopVPN_ProtocolAnalysis/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Angel-Gril/PopVPN_ProtocolAnalysis/ci.yml?style=flat-square&label=ci"></a>
+  </p>
+</div>
+
+---
 
 > 仅用于**授权范围内的安全研究**与互通性研究。详见 [NOTICE-LEGAL.md](NOTICE-LEGAL.md)。
 
@@ -57,6 +71,18 @@ python tests/test_protocol.py
 | 提取方法 | 从登录到 `vless://` 链接 / Clash 节点的完整流程 | [docs/06](docs/06-extraction.md) |
 | 安全观察 | CWE-602 视角：签名密钥内嵌、设备绑定不可信、配置明文下发 | [docs/07](docs/07-hardening-cwe602.md) |
 
+## 🧭 提取路线
+
+| 路线 | 原理 | 依赖 | 状态 |
+|---|---|---|---|
+| **A. 纯协议（本项目）** | 登录 → HMAC 签名请求 → 信封 → 逐节点 config | python3 + `popcore.dll` | ✅ **已验证** |
+| **B. 本地会话复用** | 读客户端 SecureStore 里的 token/device_id，跳过登录 | 已登录的客户端 | 🟡 静态可行 |
+| **C. 抓包 / TLS 中间人** | 解 HTTPS 看 API 响应 | 需绕过 SPKI pin | ❌ 被 pin 拦截 |
+| **D. 客户端内存 / 调试** | 从进程内存或断点取 token/config | 调试环境 | ⚪ 未验证（有反调试） |
+| **E. Xray 核心直跑** | 拿到的 Xray JSON 交给 `xray-core` 即可出网 | 任意 xray | ✅ **已验证** |
+
+路线的完整说明、失败尝试与教训见 [docs/08-approaches.md](docs/08-approaches.md)。
+
 ## 客户端解剖
 
 | 文件 | 说明 |
@@ -70,7 +96,8 @@ python tests/test_protocol.py
 ## 仓库结构
 
 ```text
-docs/        01-overview ~ 07-hardening      协议与安全文档
+docs/        01-overview ~ 08-approaches     协议、安全与提取路线文档
+docs/images/ logo.svg  linuxdo.png           图标与社区友链
 reports/     01-session-log                  分析过程记录
 src/         popcore.py  popvpn_protocol.py  extract.py  extract_nodes.py
 tests/       test_protocol.py                离线自检（不需要网络/账号）
@@ -99,6 +126,17 @@ canonical 少了末尾的 `body_sha256`（GET 无 body 时为空字符串，但�
 
 - [FlyBird-ProtocolAnalysis](https://github.com/Angel-Gril/FlyBird-ProtocolAnalysis) — 飞鸟云（APXS v2 信封 + mTLS）
 - [YunTi-ProtocolAnalysis](https://github.com/Angel-Gril/YunTi-ProtocolAnalysis) — 一云梯（同源 APXS）
+
+## 💬 社区交流
+
+本开源项目已链接并认可 [LINUX DO 社区](https://linux.do/)。
+
+[![LINUX DO](docs/images/linuxdo.png)](https://linux.do/)
+
+LINUX DO — 新的理想型社区。
+
+欢迎 issue / PR：补充其他平台、改进提取实现、完善文档。
+请**不要**提交任何真实凭据、节点信息或用于攻击的代码。
 
 ## 许可
 
