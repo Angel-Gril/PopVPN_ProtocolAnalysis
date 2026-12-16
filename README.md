@@ -5,7 +5,7 @@
 
   <p>
     <strong>PopVPN 客户端协议分析与配置提取</strong><br>
-    Bearer Token + HMAC 请求签名 · Ed25519 服务器信封 · 逐节点 Xray 配置下发（VLESS-Reality / VMess-TLS / Shadowsocks）
+    Bearer Token + HMAC 请求签名 · Ed25519 分块信封 · 按地区 Xray 配置下发（VLESS-Reality / VMess-TLS / Shadowsocks）
   </p>
 
   <p>
@@ -13,6 +13,7 @@
     <a href="NOTICE-LEGAL.md"><img alt="Usage" src="https://img.shields.io/badge/usage-authorized%20research-orange?style=flat-square"></a>
     <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-334155?style=flat-square">
     <img alt="Client" src="https://img.shields.io/badge/client-1.1.5-0b7285?style=flat-square">
+    <img alt="Runtime" src="https://img.shields.io/badge/runtime-pure%20python-3776ab?style=flat-square">
     <a href="https://github.com/Angel-Gril/PopVPN_ProtocolAnalysis/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/Angel-Gril/PopVPN_ProtocolAnalysis/ci.yml?style=flat-square&label=ci"></a>
   </p>
 </div>
@@ -23,7 +24,7 @@
 
 ## 简介
 
-PopVPN 是一款商业 VPN 客户端（Android / iOS / macOS / Windows，v1.1.5）。本项目研究它**如何向客户端下发连接配置**，并给出一份可复现的纯协议提取实现。
+PopVPN 是一款商业 VPN 客户端（Android / iOS / macOS / Windows，v1.1.5）。本项目研究它**如何向客户端下发连接配置**，并给出一份可复现的**纯 Python** 提取实现。
 
 与 FlyBird（APXS + mTLS 证书信封）不同，PopVPN 走的是 **Web API 体系**：
 
@@ -31,30 +32,41 @@ PopVPN 是一款商业 VPN 客户端（Android / iOS / macOS / Windows，v1.1.5�
 登录（Bearer token）
    │
    ▼
-带 HMAC 签名的请求 ──► 服务器列表信封（Ed25519 签名，base64 payload）
+带 HMAC 签名的请求 ──► v2 分块信封（Ed25519 签名，gzip → 472 locations）
    │
    ▼
-逐节点配置 GET /v1/servers/{id}/config ──► 完整 Xray JSON（VLESS+Reality，VMess 兜底）
+POST /v2/connect/resolve（location_id）──► primary_config + fallback_configs（Xray JSON）
+   │
+   ▼
+Clash YAML / v2ray(base64) / sing-box JSON
 ```
 
-整个流程**不依赖客户端证书**；关键是两件小事：
+整个流程**不依赖客户端证书、也不需要安装客户端**；关键是三件小事：
 
-1. 每个请求需要 `X-Request-Signature`（HMAC-SHA256，密钥内嵌在 native 库 `popcore.dll`）；
-2. `X-Request-Nonce` 必须是**数字毫秒时间戳**，且 `X-Request-Device-Id` 要和登录时一致。
+1. 每个请求需要 `X-Request-Signature`（HMAC-SHA256）——密钥由 App 内置材料
+   经 `SHA256(A16 || "popvpn.hmac.secret.v1" || B16)` 派生（见 [docs/03](docs/03-request-signing.md) §4）；
+2. `X-Request-Nonce` 必须是**单调递增的数字**，且 `X-Request-Device-Id` 要和登录时一致；
+3. device_id 要固定并持久化——每次换新 id 都会多占一个设备名额（上限 5）。
 
 ## 快速开始
 
 ```powershell
-# 1. 准备（Windows 需已安装 PopVPN 客户端，以取得 popcore.dll 供 HMAC 调用）
-python src/extract.py --account <account@example.com> --password <password> --limit 10 --out out
+# 1. 提取（默认走 v2：分块信封 → 按地区 resolve）
+python src/extract.py --account <account@example.com> --password <password> --out out
 
 # 2. 产出
-out/envelope.json   # 完整节点目录（信封元数据 + base64 payload 解码）
-out/links.txt       # vless:// 分享链接
-out/proxies.json    # Clash(Mihomo) 节点结构
+out/clash.yaml      # Clash(Mihomo) 完整订阅（proxies + PopVPN / PopVPN-Auto 分组 + rules）
+out/v2ray.txt       # 通用订阅：分享链接的 base64
+out/singbox.json    # sing-box outbounds
+out/links.txt       # 分享链接（每行一条）
+out/proxies.json    # Clash 节点数组
+out/envelope_v2.json
+out/state.json      # device_id / nonce / token / refresh_token（含凭据，勿外传）
 ```
 
-不联机也可以先跑离线自检（不需要账号/网络）：
+常用参数：`--locations JP,HK,SG`、`--limit N`、`--no-fallbacks`、`--v1`（旧路线）。
+
+不联机也可以先跑离线自检（不需要账号/网络/客户端）：
 
 ```powershell
 python tests/test_protocol.py
@@ -65,17 +77,18 @@ python tests/test_protocol.py
 | 环节 | 内容 | 文档 |
 |---|---|---|
 | 认证 | `POST /api/v1/auth/login`（`account_number` / `password` / `device_id` / `device_name` / `platform`）→ Bearer token | [docs/02](docs/02-api-and-auth.md) |
-| 请求签名 | HMAC-SHA256，canonical 7 行；密钥来自 `popcore.dll` 内嵌 | [docs/03](docs/03-request-signing.md) |
-| 节点目录 | `GET /api/v1/servers/envelope` → Ed25519 签名信封 → base64 → 节点数组 | [docs/04](docs/04-server-envelope.md) |
-| 节点配置 | `GET /api/v1/servers/{id}/config` → Xray JSON（VLESS+Reality、VMess+TLS、Shadowsocks） | [docs/05](docs/05-node-config.md) |
-| 提取方法 | 从登录到 `vless://` 链接 / Clash 节点的完整流程 | [docs/06](docs/06-extraction.md) |
-| 安全观察 | CWE-602 视角：签名密钥内嵌、设备绑定不可信、配置明文下发 | [docs/07](docs/07-hardening-cwe602.md) |
+| 请求签名 | HMAC-SHA256，canonical 7 行；密钥由内置材料纯 Python 派生 | [docs/03](docs/03-request-signing.md) |
+| 节点目录 | `GET /api/v2/servers/envelope` 分块（11 块）→ gzip → 472 locations；v1 一次 2604 节点 | [docs/04](docs/04-server-envelope.md) |
+| 节点配置 | `POST /api/v2/connect/resolve` → `primary_config` + `fallback_configs`（Xray JSON / share URI） | [docs/04](docs/04-server-envelope.md) · [docs/05](docs/05-node-config.md) |
+| 提取方法 | 登录 → 信封 → resolve → Clash/v2ray/sing-box 输出 | [docs/06](docs/06-extraction.md) |
+| 安全观察 | CWE-602 视角：签名密钥内置、设备绑定不可信、配置明文下发 | [docs/07](docs/07-hardening-cwe602.md) |
+| CF Worker 对照 | 社区 Worker 脚本评审 + 我们采纳的改进 | [docs/09](docs/09-worker-comparison.md) |
 
 ## 🧭 提取路线
 
 | 路线 | 原理 | 依赖 | 状态 |
 |---|---|---|---|
-| **A. 纯协议（本项目）** | 登录 → HMAC 签名请求 → 信封 → 逐节点 config | python3 + `popcore.dll` | ✅ **已验证** |
+| **A. 纯协议（本项目）** | 登录 → HMAC 签名 → v2 信封 → resolve → 订阅 | python3（**无需客户端**） | ✅ **已验证** |
 | **B. 本地会话复用** | 读客户端 SecureStore 里的 token/device_id，跳过登录 | 已登录的客户端 | 🟡 静态可行 |
 | **C. 抓包 / TLS 中间人** | 解 HTTPS 看 API 响应 | 需绕过 SPKI pin | ❌ 被 pin 拦截 |
 | **D. 客户端内存 / 调试** | 从进程内存或断点取 token/config | 调试环境 | ⚪ 未验证（有反调试） |
@@ -89,38 +102,46 @@ python tests/test_protocol.py
 |---|---|
 | `PopVPN.exe` / `PopVPN.dll` | WinUI 3 界面（.NET 8） |
 | `PopVPN.Core.dll` | 业务核心：认证、API 客户端、加密、设置（**反编译主要对象**） |
-| `popcore.dll` | Rust native：`popcore_h1(-HMAC)`、`h2`(SPKI pin)、`h3`(信封验签)、`h5/h6`(加解密)、`h8`(证书 pin) |
+| `popcore.dll` | Rust native：`popcore_h1`(HMAC)、`h2`(SPKI pin)、`h3`(信封验签)、`h5/h6`(加解密)、`h8`(证书 pin) |
 | `Service/PopVPNService.dll` | 后台服务：拉起 `xray-core.exe`、TUN 入站、Wintun、WFP Kill Switch |
 | `Service/xray-core.exe` | Xray 26.10.31（核心） |
 
 ## 仓库结构
 
 ```text
-docs/        01-overview ~ 08-approaches     协议、安全与提取路线文档
-docs/images/ logo.svg  linuxdo.png           图标与社区友链
-reports/     01-session-log                  分析过程记录
+docs/        01-overview ~ 09-worker-comparison  协议、安全、路线与 Worker 对照
+docs/images/ logo.svg  linuxdo.png               图标与社区友链
+reports/     01-session-log                      分析过程记录
 src/         popcore.py  popvpn_protocol.py  extract.py  extract_nodes.py
-tests/       test_protocol.py                离线自检（不需要网络/账号）
-samples/     config.sample                   占位样例
+tests/       test_protocol.py                    离线自检（不需要网络/账号）
+samples/     config.sample                       占位样例
 ```
 
 ## 已验证
 
-- 登录（HTTP 200）→ 带签名拉取服务器信封（2604 节点 / 64 国）→ 逐节点配置（HTTP 200）
-- 提取出的 VLESS+Reality 配置用 `xray-core` 起 SOCKS 入站，实测出网（出口为该节点地址）
+- 纯 Python 派生的 HMAC 与客户端 native `popcore_h1` 输出逐字节一致（测试向量）；
+- 登录 200 → v2 分块信封 200（11 块 / gzip 20.7 KB / 472 locations）；
+- `v2/connect/resolve` 200（JP），返回 `primary_config` + `fallback_configs`；
+- `extract.py --locations JP,SG` 实测产出 8 个节点 + `clash.yaml` / `v2ray.txt` / `singbox.json`；
+- 用 `xray-core` 加载提取的 VLESS+Reality 配置起 SOCKS 入站，实测出网（出口为该节点地址）。
 
 ## 常见问题
 
-**为什么我调用 `popcore_h1` 返回空？**
-`popcore.dll` 是 native 库，必须在安装目录加载（DllImport 搜索路径是应用目录）。
-本仓库 `src/popcore.py` 用 ctypes 显式绝对路径调用即可。
-
 **为什么签名一直 401？**
-三个常见原因：nonce 用了 UUID（必须是**数字毫秒**）、`device_id` 与登录时不一致、
-canonical 少了末尾的 `body_sha256`（GET 无 body 时为空字符串，但仍占第 7 行）。
+两个常见原因：nonce 不是单调的数字（用了 UUID 或倒退）、`device_id` 与登录时不一致；
+另外 canonical 少了末尾的 `body_sha256` 也会对不上（GET 无 body 时为空字符串，但仍占第 7 行）。
 
 **能不能不装客户端提取？**
-不能。`popcore.dll` 是 HMAC 密钥的唯一来源，必须先安装客户端取到它。
+可以。HMAC / payload 密钥可从 App 内置材料经 `SHA256(A16 || domain || B16)` 派生，
+本项目 `src/popcore.py` 即纯 Python 实现，不依赖 `popcore.dll`。
+（材料来源与验证见 [docs/03](docs/03-request-signing.md) §4。）
+
+**拉 2604 个节点太慢？**
+用默认的 v2 路线：`v2/connect/resolve` 按地区一次拿 primary + fallback，只请求需要的地区。
+
+**device_id 为什么不能每次随机？**
+每个 device_id 占用账号的一台设备名额（上限 5）。脚本把 device_id 存到 `out/state.json`
+并默认复用；换目录时用 `--state` 指向同一个状态文件。
 
 ## 相关项目
 

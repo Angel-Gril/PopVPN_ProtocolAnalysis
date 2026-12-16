@@ -7,7 +7,7 @@
 
 | 路线 | 原理 | 依赖 | 状态 |
 |---|---|---|---|
-| **A. 纯协议（本项目）** | 登录拿 token → HMAC 签名请求 → 信封 → 逐节点 config | python3 + `popcore.dll` | ✅ **已验证** |
+| **A. 纯协议（本项目）** | 登录 → HMAC 签名 → v2 信封 → 按地区 resolve → 订阅输出 | python3（**纯 Python 派生密钥，无需客户端**） | ✅ **已验证** |
 | **B. 本地会话复用** | 从客户端 SecureStore 读已保存的 token / device_id，跳过登录 | 已登录的客户端 | 🟡 静态可行，未实测 |
 | **C. 抓包 / TLS 中间人** | 解开 HTTPS 看 API 响应 | 绕过 SPKI pin | ❌ 被 pin 拦截 |
 | **D. 客户端内存 / 调试器** | 从进程内存或断点取 token / config | 调试环境 | ⚪ 未验证（有反调试） |
@@ -26,7 +26,7 @@
 ④ xray-core -c <config>             → SOCKS/TUN 出网
 ```
 
-关键点（docs/03）：签名用 `popcore.dll` 的 `popcore_h1`；`nonce` 是**数字毫秒**；
+关键点（docs/03）：签名密钥由 App 内置材料纯 Python 派生（与 native `popcore_h1` 逐字节一致）；`nonce` 是**单调递增数字**；
 `device_id` 与登录一致。
 
 **脚本**：`src/extract.py`
@@ -59,7 +59,7 @@
 与 `pop.device.id` → 跳过登录直接签名请求。
 
 **为什么没做**：纯协议路线已通，且这条路线需要客户端**已登录**才有数据；另外
-`pop.hmac.secret` 正常运行时为空（走 native），所以仍离不开 `popcore.dll`。
+该密钥在正常运行时为空（走 native），但 App 内置材料已可纯 Python 派生 HMAC 密钥，所以本路线**不再需要** `popcore.dll`。
 
 ## C. 抓包 / TLS 中间人（被拦截）
 
@@ -126,3 +126,4 @@ curl --socks5-hostname 127.0.0.1:10808 https://api.ipify.org
 纯协议路线（A）已经满足研究目标，并且是**无侵入**的（不 patch、不调试、不抓包）；
 其余路线要么被 pin/反调试拦住，要么需要改动客户端二进制。它们的价值在于
 "当 A 失效时"的备选，因此这里只做清点，不做实现。
+

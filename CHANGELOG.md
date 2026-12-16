@@ -2,6 +2,25 @@
 
 本项目记录对 PopVPN 客户端协议分析的完整过程。版本号对应**分析里程碑**，非软件版本。
 
+## 1.0.2 — 2026-12-17
+
+### 新增
+
+- **纯 Python 密钥派生**（`src/popcore.py`）：HMAC / payload 密钥由 App 内置材料
+  `SHA256(A16 || domain || B16)` 派生，与客户端 native `popcore_h1` 输出逐字节一致；
+  **不再需要安装客户端或 `popcore.dll`**。
+- **v2 流程**：`v2/servers/envelope` 分块信封（11 块 / gzip 20.7 KB / 472 locations）+
+  `v2/connect/resolve`（primary + fallback），替代逐节点 2604 次 `/config`。
+- **状态持久化**：`out/state.json` 保存 device_id / nonce / token / refresh_token，
+  复用登录态，固定 device_id 只占 1 台设备。
+- **订阅输出**：`clash.yaml`、`v2ray.txt`（base64）、`singbox.json`、`links.txt`、`proxies.json`。
+- **转换扩展**：支持 vless / vmess / shadowsocks / trojan，tcp / ws / grpc / xhttp，tls / reality。
+- `docs/09-worker-comparison.md`：Linux.do CF Worker 脚本对照评审与采纳项。
+
+### 测试
+
+- 新增 HMAC 派生向量（对齐 native 输出）与 vmess / ss / sing-box 转换测试；
+- 实测 `extract.py --locations JP,SG` 产出 8 个节点，v2 信封 / resolve 均 200。
 ## 1.0.1 — 2026-12-17
 
 ### 新增
@@ -34,3 +53,4 @@
 
 - 登录 200 → 服务器信封 200（1.2 MB，2604 节点 / 64 国）→ 节点配置 200。
 - 提取的 VLESS+Reality 配置用 xray-core 跑通 SOCKS 代理，出口为节点公网 IP。
+
