@@ -1,0 +1,45 @@
+{
+  "inbounds": [{"tag": "tun-in", "protocol": "tun", "settings": {"name": "tun0", "network": "tcp,udp"}}],
+  "outbounds": [
+    {
+      "tag": "proxy",
+      "protocol": "vless",
+      "settings": {
+        "vnext": [{
+          "address": "<node-ip>",
+          "port": 52014,
+          "users": [{"id": "<uuid>", "flow": "xtls-rprx-vision", "encryption": "none"}]
+        }]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "reality",
+        "realitySettings": {
+          "shortId": "<short-id>",
+          "publicKey": "<reality-public-key>",
+          "serverName": "<sni>",
+          "fingerprint": "random",
+          "spiderX": ""
+        }
+      }
+    },
+    {
+      "tag": "fallback",
+      "protocol": "vmess",
+      "settings": {
+        "vnext": [{
+          "address": "<fallback-ip>",
+          "port": 0,
+          "users": [{"id": "<vmess-uuid>", "security": "auto", "alterId": 0}]
+        }]
+      },
+      "streamSettings": {
+        "network": "tcp",
+        "security": "tls",
+        "tlsSettings": {"serverName": "<sni>", "allowInsecure": false, "fingerprint": "chrome"}
+      }
+    }
+  ],
+  "dns": {"queryStrategy": "UseIPv4",
+          "servers": ["https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query", "localhost"]}
+}

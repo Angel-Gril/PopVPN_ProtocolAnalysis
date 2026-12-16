@@ -1,0 +1,28 @@
+name: ci
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 语法检查
+        run: python -m py_compile src/*.py tests/*.py
+
+      - name: 离线自检
+        run: python tests/test_protocol.py
+
+      - name: 敏感串扫描（防止误提交凭据）
+        run: |
+          if grep -rEn 'BEGIN [A-Z ]*PRIVATE KEY|eyJ[A-Za-z0-9_-]{20,}\.' src tests docs reports README.md CHANGELOG.md; then
+            echo "发现疑似凭据"; exit 1
+          fi
+          echo "clean"
